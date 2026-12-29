@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Worker security check</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <!-- Checks that the deployed worker refuses bad requests. Sign in to the app
+       first, then open this page from the same address. It uses no AI budget. -->
+  <h1>Worker security check</h1>
+  <p><button id="run" class="btn-primary">Run checks</button></p>
+  <pre id="out" role="status"></pre>
+  <script type="module">
+    import { getIdToken, onAuthChange } from "../modules/firebase.js";
+    import { WORKER_BASE_URL } from "../modules/api.js";
+
+    const out = document.getElementById("out");
+    const say = line => { out.textContent += line + "\n"; };
+
+    async function expect(name, status, token, { body = "{}", path = "/summarize", method = "POST" } = {}) {
+      try {
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(WORKER_BASE_URL + path, { method, headers, body: method === "POST" ? body : undefined });
+        say(`${res.status === status ? "PASS" : "FAIL"}  ${name}: expected ${status}, got ${res.status}`);
+      } catch (err) {
+        say(`FAIL  ${name}: no readable answer (${err.message}). Is this address in ALLOWED_ORIGINS?`);
+      }
+    }
+
+    onAuthChange(user => { out.textContent = user ? "Signed in. Ready.\n" : "Sign in to the app first, then reload.\n"; });
+
+    document.getElementById("run").onclick = async () => {
+      const token = await getIdToken();
+      await expect("no token", 401, null);
+      await expect("made-up token", 401, "a.b.c");
+      await expect("altered signature", 401, token.slice(0, -8) + (token.endsWith("AAAAAAAA") ? "BBBBBBBB" : "AAAAAAAA"));
+      await expect("GET", 405, token, { method: "GET" });
+      await expect("body that isn't JSON", 400, token, { body: "{nope" });
+      await expect("body over the size limit", 413, token, { body: "x".repeat(200001) });
+      await expect("unknown route", 404, token, { path: "/nope" });
+      await expect("empty request", 400, token);
+      say("Done. To check the origin list, open this page from an address that isn't listed: every line should fail.");
+    };
+  </script>
+</body>
+</html>

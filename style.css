@@ -1541,3 +1541,12 @@ textarea:focus-visible {
     display: none;
   }
 }
+/* Destructive confirm button (modal.js) */
+.btn-danger {
+  background: #b00020;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+}

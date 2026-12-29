@@ -16,9 +16,10 @@
 //  Oliver Emerson - 2025-2026
 ///////////////////////////////////////////////////////////////////////////
 
-import { state, renderDocument } from "../app.js";
+import { state, emit, EVENTS } from "./state.js";
+import { h } from "./dom.js";
+import { confirmDialog } from "./modal.js";
 import { splitIntoSections, requestWithRetry } from "./worker-sections.js";
-import { workerFetch } from "./api.js";
 
 // Roughly how much text goes to the AI per request. Anything up to this is
 // one request; longer readings are split into evenly-sized sections. Kept
@@ -29,6 +30,9 @@ const SECTION_MAX_CHARS = 11000;
 
 // Generation state lives at module level so generation keeps going, and the
 // tab shows the right state, if the student switches tabs and back.
+// Ids of provocations whose answer is being checked.
+const pendingChecks = new Set();
+
 const genState = {
   running: false,
   cancelRequested: false,
@@ -36,20 +40,6 @@ const genState = {
   isError: false,
   forChunks: null  // which document that status belongs to
 };
-
-///////////////////////////////////////////////////////////////////////////
-//  Function: escapeHtml
-//  Inputs: str (string)
-//  Outputs: The string with &, <, >, and " escaped
-//  Summary: Makes the student's own typed text safe to put in innerHTML.
-///////////////////////////////////////////////////////////////////////////
-function escapeHtml(str) {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 ///////////////////////////////////////////////////////////////////////////
 // Rendering and answer checking
@@ -66,7 +56,7 @@ function updateProvocationState(updated) {
   const idx = state.provocations.findIndex(p => p.id === updated.id);
   if (idx !== -1) state.provocations[idx] = updated;
   renderProvocationList();
-  renderDocument();
+  emit(EVENTS.RENDER_REQUESTED);
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -86,7 +76,7 @@ function renderProvocationList() {
     genState.isError = false;
   }
 
-  listEl.innerHTML = "";
+  listEl.replaceChildren();
 
   let message = genState.text;
   if (!message && state.provocations.length > 0) {
@@ -119,93 +109,112 @@ function renderDetail(prov) {
 
   const alreadyAnswered = prov.status === "correct" || prov.status === "incorrect";
 
-  detailEl.innerHTML = `
-    <div class="prov-card">
-      <p class="prov-question"><strong>Question:</strong> ${escapeHtml(prov.question)}</p>
-      <textarea id="prov-answer" rows="3" maxlength="3000">${prov.answer ? escapeHtml(prov.answer) : ""}</textarea>
-      <div class="submit-row" style="justify-content: flex-start;">
-        <button id="prov-submit" class="btn-primary">${alreadyAnswered ? "Submit new answer" : "Submit Answer"}</button>
-      </div>
-      <div id="prov-feedback"></div>
-      ${alreadyAnswered ? `
-        <label class="prov-include-summary">
-          <input type="checkbox" id="prov-include-summary" ${prov.includeInSummary !== false ? "checked" : ""}>
-          Include this response in the annotations summary
-        </label>
-      ` : ""}
-    </div>
-  `;
+  const answerBox = h("textarea", { id: "prov-answer", rows: 3, maxlength: 3000 });
+  answerBox.value = prov.answer || "";
+  const submitBtn = h("button", {
+    id: "prov-submit",
+    class: "btn-primary",
+    text: alreadyAnswered ? "Submit new answer" : "Submit Answer"
+  });
+  const feedbackEl = h("div", { id: "prov-feedback" });
 
-  const feedbackEl = document.getElementById("prov-feedback");
+  let includeBox = null;
+  let includeLabel = null;
   if (alreadyAnswered) {
+    includeBox = h("input", { type: "checkbox", id: "prov-include-summary" });
+    includeBox.checked = prov.includeInSummary !== false;
+    includeLabel = h("label", { class: "prov-include-summary" }, includeBox, " Include this response in the annotations summary");
+    includeBox.addEventListener("change", () => {
+      updateProvocationState({ ...prov, includeInSummary: includeBox.checked });
+    });
     feedbackEl.className = prov.status;
     feedbackEl.textContent = prov.feedback || (prov.status === "correct" ? "✅ Nice—that matches the key idea." : "❌ Not quite. Re-read the highlighted section.");
-
-    document.getElementById("prov-include-summary").addEventListener("change", (e) => {
-      updateProvocationState({ ...prov, includeInSummary: e.target.checked });
-    });
   }
 
-  document.getElementById("prov-submit").onclick = async () => {
-    const answer = document.getElementById("prov-answer").value.trim();
-    if (!answer) return;
+  const card = h("div", { class: "prov-card" },
+    h("p", { class: "prov-question" }, h("strong", { text: "Question:" }), ` ${prov.question}`),
+    answerBox,
+    h("div", { class: "submit-row", style: "justify-content: flex-start;" }, submitBtn),
+    feedbackEl,
+    includeLabel
+  );
+  card.dataset.provId = prov.id;
+  detailEl.replaceChildren(card);
 
-    const submitBtn = document.getElementById("prov-submit");
-    const feedbackEl = document.getElementById("prov-feedback");
-
+  if (pendingChecks.has(prov.id)) {
     submitBtn.disabled = true;
+    submitBtn.textContent = "Checking...";
+  }
+
+  submitBtn.addEventListener("click", async () => {
+    const answer = answerBox.value.trim();
+    if (!answer || pendingChecks.has(prov.id)) return;
+
     const originalLabel = submitBtn.textContent;
+    submitBtn.disabled = true;
     submitBtn.textContent = "Checking...";
     feedbackEl.className = "";
     feedbackEl.style.color = "";
     feedbackEl.textContent = "";
+    pendingChecks.add(prov.id);
 
-    let data;
+    const startedWith = state.chunks;
+    const isStale = () => state.chunks !== startedWith;
+
+    // Through the shared queue, so it takes turns with lens and provocation
+    // runs and waits out the per-minute limit like they do.
+    let result;
     try {
-      const response = await workerFetch("/provocations/check", {
-        paragraph: state.chunks.find(c => c.id === prov.paragraphId)?.text || "",
-        purpose: state.purpose,
-        question: prov.question,
-        takeaway: prov.takeaway,
-        answer
+      result = await requestWithRetry({
+        path: "/provocations/check",
+        body: {
+          paragraph: state.chunks.find(c => c.id === prov.paragraphId)?.text || "",
+          purpose: state.purpose,
+          question: prov.question,
+          takeaway: prov.takeaway,
+          answer
+        },
+        label: "Checking...",
+        isStale,
+        shouldStop: isStale,
+        setStatus: text => { feedbackEl.textContent = text; },
+        fallbackMessage: "Couldn't check that answer right now. Try again in a moment."
       });
-
-      data = await response.json();
-
-      if (!response.ok || data.error) {
-        console.error("PROVOCATIONS CHECK: worker error:", data.error || data);
-        feedbackEl.textContent = typeof data.message === "string"
-          ? data.message
-          : "Couldn't check that answer right now. Try again in a moment.";
-        feedbackEl.style.color = "#b00";
-        return;
-      }
-    } catch (err) {
-      console.error("PROVOCATIONS CHECK: network error:", err);
-      feedbackEl.textContent = "Couldn't reach the server. Check your connection and try again.";
-      feedbackEl.style.color = "#b00";
-      return;
     } finally {
-      submitBtn.disabled = false;
-      submitBtn.textContent = originalLabel;
+      pendingChecks.delete(prov.id);
+    }
+    if (result.cancelled) return;
+
+    // The student may have opened another question while this one waited.
+    const showing = document.querySelector("#prov-detail .prov-card")?.dataset.provId === prov.id;
+    const current = state.provocations.find(p => p.id === prov.id);
+    if (!current) return; // replaced by a new run
+
+    if (!result.ok || typeof result.data?.correct !== "boolean") {
+      if (showing) {
+        const box = document.getElementById("prov-feedback");
+        const button = document.getElementById("prov-submit");
+        box.textContent = result.message || "Couldn't check that answer right now. Try again in a moment.";
+        box.style.color = "#b00";
+        button.disabled = false;
+        button.textContent = originalLabel;
+      }
+      return;
     }
 
-    const { correct, feedback } = data;
-
     const updated = {
-      ...prov,
-      status: correct ? "correct" : "incorrect",
-      feedback,
+      ...current,
+      status: result.data.correct ? "correct" : "incorrect",
+      feedback: result.data.feedback,
       answer,
-      includeInSummary: prov.includeInSummary !== undefined ? prov.includeInSummary : true
+      includeInSummary: current.includeInSummary !== undefined ? current.includeInSummary : true
     };
 
     updateProvocationState(updated);
-    renderDetail(updated); // shows the feedback, restores the answer text, adds the checkbox
-  };
+    if (showing) renderDetail(updated); // shows the feedback, restores the answer text, adds the checkbox
+  });
 }
 
-// Fired by app.js when a 💡 icon is clicked.
 window.addEventListener("provocation:selected", (event) => {
   const prov = state.provocations.find(p => p.id === event.detail.provId);
   if (prov) renderDetail(prov);
@@ -303,8 +312,14 @@ async function generateProvocations() {
 
   const hadPrevious = state.provocations.length > 0;
   const hasAnswers = state.provocations.some(p => p.status === "correct" || p.status === "incorrect");
-  if (hasAnswers && !confirm("Generating new provocations replaces your current ones, including any answers you've written, one section at a time as each finishes. If you stop partway, sections not yet reached keep their current provocations. Continue?")) {
-    return;
+  if (hasAnswers) {
+    const replace = await confirmDialog({
+      title: "Generate new provocations?",
+      message: "Generating new provocations replaces your current ones, including any answers you've written, one section at a time as each finishes. If you stop partway, sections not yet reached keep their current provocations.",
+      confirmLabel: "Continue"
+    });
+    // Things may have moved on while the dialog was open.
+    if (!replace || isStale() || genState.running) return;
   }
 
   genState.running = true;
@@ -345,7 +360,7 @@ async function generateProvocations() {
         ...result.provocations
       ].sort((a, b) => a.paragraphId - b.paragraphId);
       added += result.provocations.length;
-      renderDocument(); // show this section's icons right away
+      emit(EVENTS.RENDER_REQUESTED); // show this section's icons right away
     }
   } finally {
     genState.running = false;
@@ -394,23 +409,16 @@ async function generateProvocations() {
 ///////////////////////////////////////////////////////////////////////////
 function loadProvocationsUI() {
   const content = document.getElementById("tool-content");
-  content.innerHTML = `
-    <style>
-      #tool-content, #tool-content * {
-        box-sizing: border-box;
-        max-width: 100%;
-      }
-      #tool-content p, #tool-content div {
-        overflow-wrap: break-word;
-        word-wrap: break-word;
-      }
-    </style>
-    <div>
-      <button id="prov-generate" class="btn-primary">Generate Provocations</button>
-      <div id="prov-list"></div>
-      <div id="prov-detail" style="margin-top: 16px;"></div>
-    </div>
-  `;
+  const style = h("style", { text: `
+    #tool-content, #tool-content * { box-sizing: border-box; max-width: 100%; }
+    #tool-content p, #tool-content div { overflow-wrap: break-word; word-wrap: break-word; }
+  ` });
+
+  content.replaceChildren(style, h("div", {},
+    h("button", { id: "prov-generate", class: "btn-primary", text: "Generate Provocations" }),
+    h("div", { id: "prov-list" }),
+    h("div", { id: "prov-detail", style: "margin-top: 16px;" })
+  ));
 
   document.getElementById("prov-generate").addEventListener("click", () => {
     if (genState.running) {

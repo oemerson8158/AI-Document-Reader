@@ -34,7 +34,9 @@
 //  Oliver Emerson - 2025-2026
 ///////////////////////////////////////////////////////////////////////////
 
-import { state, renderDocument, getCurrentSelections } from "../app.js";
+import { state, emit, EVENTS } from "./state.js";
+import { getCurrentSelections } from "./selection.js";
+import { lensHitStyle, lensParagraphColor } from "./lens-style.js";
 import { splitIntoSections, requestWithRetry } from "./worker-sections.js";
 
 // Roughly how much text goes to the AI per request. The worker rejects a
@@ -81,41 +83,8 @@ function sortedHits(lens) {
   );
 }
 
-///////////////////////////////////////////////////////////////////////////
-//  Function: hexToRgba
-//  Inputs: hex ("#rrggbb"), alpha (0-1)
-//  Outputs: A CSS rgba() string; falls back to light blue for a bad hex
-///////////////////////////////////////////////////////////////////////////
-function hexToRgba(hex, alpha) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
-  const n = m ? parseInt(m[1], 16) : 0xc0e7ff;
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-}
 
-///////////////////////////////////////////////////////////////////////////
-//  Function: lensHitStyle
-//  Inputs: color (hex), strength ("strong" | "partial")
-//  Outputs: Inline CSS for a lens hit
-//  Summary: Strong matches are solid; partial matches are a faded wash with
-//    a dashed underline, so the two read differently even in a light color.
-///////////////////////////////////////////////////////////////////////////
-function lensHitStyle(color, strength) {
-  if (strength === "strong") {
-    return `background-color: ${hexToRgba(color, 1)};`;
-  }
-  return `background-color: ${hexToRgba(color, 0.4)}; border-bottom: 1px dashed rgba(0, 0, 0, 0.4);`;
-}
 
-///////////////////////////////////////////////////////////////////////////
-//  Function: lensParagraphColor
-//  Inputs: color (hex)
-//  Outputs: The background color for a paragraph containing a hit
-//  Summary: Deliberately lighter than the partial-match shade, so matching
-//    sentences still stand out against it.
-///////////////////////////////////////////////////////////////////////////
-function lensParagraphColor(color) {
-  return hexToRgba(color, 0.15);
-}
 
 ///////////////////////////////////////////////////////////////////////////
 // Sentence splitting
@@ -628,7 +597,7 @@ function handleCreateCustomLens() {
       ? "Created your custom lens. Nothing is highlighted in this color yet; anything you highlight in it is added automatically."
       : `Created your custom lens with ${n} passage${n === 1 ? "" : "s"}. Anything you highlight in this color is added automatically.`
   );
-  renderDocument();
+  emit(EVENTS.RENDER_REQUESTED);
   renderLensList();
 }
 
@@ -759,7 +728,7 @@ async function runLens({ lens: existingLens, query, color, from }) {
       ));
       lens.hits.push(...fresh);
       lens.resumeFrom = nextStart(i);
-      renderDocument(); // show this section's hits right away
+      emit(EVENTS.RENDER_REQUESTED); // show this section's hits right away
       renderLensList();
     }
   } finally {
@@ -880,7 +849,7 @@ function renderLensList() {
       colorEl.addEventListener("change", (e) => {
         lens.color = e.target.value;
         state.lensCurrentHitId = null;
-        renderDocument();
+        emit(EVENTS.RENDER_REQUESTED);
         renderLensList();
       });
     }
@@ -919,7 +888,7 @@ function renderLensList() {
       state.activeLensId = active ? null : lens.id;
       state.lensCurrentHitId = null;
       closeLensPopup();
-      renderDocument();
+      emit(EVENTS.RENDER_REQUESTED);
       renderLensList();
     });
 
@@ -933,7 +902,7 @@ function renderLensList() {
         state.lensCurrentHitId = null;
       }
       closeLensPopup();
-      renderDocument();
+      emit(EVENTS.RENDER_REQUESTED);
       renderLensList();
     });
 
@@ -1139,7 +1108,7 @@ function addSelectionToActiveLens() {
   }
 
   setLensStatus(`Added ${added} passage${added === 1 ? "" : "s"} to this lens.`);
-  renderDocument();
+  emit(EVENTS.RENDER_REQUESTED);
   renderLensList();
 }
 
@@ -1198,7 +1167,7 @@ function openLensPopup(lens, hit, x, y) {
     lens.hits = lens.hits.filter(h => h.id !== hit.id);
     if (state.lensCurrentHitId === hit.id) state.lensCurrentHitId = null;
     closeLensPopup();
-    renderDocument();
+    emit(EVENTS.RENDER_REQUESTED);
     renderLensList();
   });
 
@@ -1226,7 +1195,7 @@ function openLensPopup(lens, hit, x, y) {
 //  Function: handleDocumentPaneClick
 //  Inputs: e (click event)
 //  Outputs: Opens the popup for the clicked lens hit
-//  Summary: Registered once on #document-pane by app.js. Ignored while the
+//  Summary: Registered once on #document-pane by selection.js. Ignored while the
 //    student is mid-selection (e.g. to highlight).
 ///////////////////////////////////////////////////////////////////////////
 function handleDocumentPaneClick(e) {
@@ -1329,7 +1298,5 @@ export {
   normalizeLens,
   refreshLensMinimap,
   handleDocumentPaneClick,
-  lensHitStyle,
-  lensParagraphColor,
   refreshCustomLenses
 };

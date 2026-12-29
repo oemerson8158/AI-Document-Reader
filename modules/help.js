@@ -5,7 +5,7 @@
 //  at once ("View all steps"). The X, Done, Escape, or a click outside the
 //  tutorial closes it.
 //
-//  The "?" button lives in index.html (#tool-help-row). app.js calls
+//  The "?" button lives in index.html (#tool-help-row). reader.js calls
 //  setHelpTab() when a tab is selected and hideHelp() when a document is
 //  opened. Edit a tutorial's wording in TAB_HELP below.
 //
@@ -215,7 +215,7 @@ function closeTabHelp() {
 //  Inputs: tab (the tab just selected)
 //  Outputs: Points the "?" button at that tab's tutorial, or hides it if
 //    the tab has none
-//  Summary: Called by app.js when a tab is selected.
+//  Summary: Called by reader.js when a tab is selected.
 ///////////////////////////////////////////////////////////////////////////
 function setHelpTab(tab) {
   closeTabHelp();
@@ -233,7 +233,7 @@ function setHelpTab(tab) {
 //  Function: hideHelp
 //  Inputs: None
 //  Outputs: Closes the popup and hides the "?" button
-//  Summary: Called by app.js when no tab is active (e.g. a document was
+//  Summary: Called by reader.js when no tab is active (e.g. a document was
 //    just opened).
 ///////////////////////////////////////////////////////////////////////////
 function hideHelp() {

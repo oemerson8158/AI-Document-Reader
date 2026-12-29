@@ -10,46 +10,11 @@
 ///////////////////////////////////////////////////////////////////////////
 
 import { workerFetch } from "./api.js";
+import { splitIntoSections } from "./text.js";
 
 const MAX_ATTEMPTS_PER_SECTION = 3;
 const MAX_WAIT_SECONDS = 90;    // longest single wait for the rate limit that we'll sit through
 const MAX_RATE_LIMIT_WAITS = 6; // rate-limit waits one section allows before giving up
-
-///////////////////////////////////////////////////////////////////////////
-//  Function: splitIntoSections
-//  Inputs: items (the document's chunks, each with .text), maxChars (the
-//    most text one request can carry)
-//  Outputs: [{ startIndex, paragraphs: [text, ...], chars }]
-//  Summary: Cuts the reading into as few, evenly-sized sections as the
-//    limit allows, so a long reading doesn't end with a tiny last section
-//    that still costs a full wait. Paragraphs are never split.
-///////////////////////////////////////////////////////////////////////////
-function splitIntoSections(items, maxChars) {
-  const total = items.reduce((n, item) => n + item.text.length, 0);
-  const sectionCount = Math.max(1, Math.ceil(total / maxChars));
-  const target = total / sectionCount;
-
-  const sections = [];
-  let current = null;
-
-  items.forEach((item, index) => {
-    const len = item.text.length;
-    const startNew =
-      !current ||
-      (current.paragraphs.length > 0 &&
-        (current.chars + len > maxChars ||
-          (current.chars >= target && sections.length < sectionCount)));
-
-    if (startNew) {
-      current = { startIndex: index, paragraphs: [], chars: 0 };
-      sections.push(current);
-    }
-    current.paragraphs.push(item.text);
-    current.chars += len;
-  });
-
-  return sections;
-}
 
 ///////////////////////////////////////////////////////////////////////////
 //  Function: waitWithCountdown
@@ -108,7 +73,12 @@ async function sendWithRetry({
       data = await response.json();
     } catch (err) {
       console.error(`${path}: network error:`, err);
-      return { ok: false, message: "Couldn't reach the server. Check your connection and try again." };
+      return {
+        ok: false,
+        message: err && err.name === "AbortError"
+          ? "The server took too long to answer. Try again in a moment."
+          : "Couldn't reach the server. Check your connection and try again."
+      };
     }
 
     // A different document was opened while this was in flight.
@@ -145,9 +115,7 @@ async function sendWithRetry({
       continue;
     }
 
-    console.error(`${path}: worker error:`, data.error || data);
-    if (data.details) console.error(`${path}: details from worker:`, data.details);
-    if (data.raw) console.error(`${path}: raw model output that failed to parse:`, data.raw);
+    console.error(`${path}: worker error: ${data.error || response.status}`);
 
     // The caller skips a too-big section rather than failing the whole run.
     // The worker's message says how long the text was and what to try, which

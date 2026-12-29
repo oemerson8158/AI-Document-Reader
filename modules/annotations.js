@@ -7,7 +7,8 @@
 //  Oliver Emerson - 2025-2026
 ///////////////////////////////////////////////////////////////////////////
 
-import { state } from "../app.js";
+import { state } from "./state.js";
+import { h } from "./dom.js";
 import { requestWithRetry } from "./worker-sections.js";
 
 ///////////////////////////////////////////////////////////////////////////
@@ -132,10 +133,10 @@ function renderSummary(outputEl, text) {
 ///////////////////////////////////////////////////////////////////////////
 function loadAnnotationsUI() {
   const content = document.getElementById("tool-content");
-  content.innerHTML = `
-    <button id="summarize-btn" class="btn-primary">Summarize Annotations</button>
-    <div id="summary-output" style="margin-top: 16px;"></div>
-  `;
+  content.replaceChildren(
+    h("button", { id: "summarize-btn", class: "btn-primary", text: "Summarize Annotations" }),
+    h("div", { id: "summary-output", style: "margin-top: 16px;" })
+  );
 
   const summarizeBtn = document.getElementById("summarize-btn");
   const outputEl = document.getElementById("summary-output");
@@ -145,7 +146,7 @@ function loadAnnotationsUI() {
   }
 
   summarizeBtn.addEventListener("click", async () => {
-    outputEl.innerHTML = "";
+    outputEl.replaceChildren();
 
     const notes = state.annotations
       .filter(a => a.type === "note")
@@ -161,7 +162,7 @@ function loadAnnotationsUI() {
       }));
 
     if (notes.length === 0 && provocationResponses.length === 0) {
-      outputEl.innerHTML = `<p class="tool-hint" style="margin:0;">Add a note or answer a provocation question first, then come back to summarize them.</p>`;
+      outputEl.replaceChildren(h("p", { class: "tool-hint", style: "margin:0;", text: "Add a note or answer a provocation question first, then come back to summarize them." }));
       return;
     }
 
@@ -203,7 +204,7 @@ function loadAnnotationsUI() {
 
     if (result.cancelled) return;
 
-    outputEl.innerHTML = "";
+    outputEl.replaceChildren();
 
     if (!result.ok || typeof result.data?.summary !== "string") {
       const errorP = document.createElement("p");
