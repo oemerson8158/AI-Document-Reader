@@ -10,6 +10,28 @@ import { addAnnotation, createBookmark } from "./annotations.js";
 import { normalizeHighlights, removeHighlightRange } from "./highlights.js";
 import { renderDocument, renderBookmarkList, renderBookmarkIcons } from "./render.js";
 import { getCurrentSelections, clearSelection } from "./selection.js";
+import { alertDialog } from "./modal.js";
+
+// What was selected when Add Note or Bookmark was pressed. Touching the
+// document while typing (to scroll, say) can clear the live selection, so it
+// isn't read again when Enter is pressed.
+let noteTarget = null;
+let bookmarkTarget = null;
+
+// The first selected paragraph (notes and bookmarks attach to one), tied to
+// the document it was made in.
+function holdSelection() {
+  const selection = getCurrentSelections()[0];
+  return selection ? { selection, chunks: state.chunks } : null;
+}
+
+// The held selection, or null if a different copy of a document is open now.
+// Asks the student to select again rather than throwing their text away.
+function heldSelection(target) {
+  const held = target && target.chunks === state.chunks ? target : holdSelection();
+  if (!held) alertDialog("Select the text in the document again, then press Enter. What you typed is still there.");
+  return held && held.selection;
+}
 
 document.getElementById("highlight-color").addEventListener("input", (e) => {
   state.highlightColor = e.target.value;
@@ -45,6 +67,8 @@ document.getElementById("btn-bookmark").addEventListener("click", () => {
   }
 
   // Only one of the bookmark and note inputs is open at a time.
+  bookmarkTarget = holdSelection();
+  delete document.getElementById("bookmark-input-container").dataset.editingId;
   document.getElementById("note-input-container").style.display = "none";
   document.getElementById("bookmark-input-container").style.display = "flex";
 });
@@ -75,9 +99,11 @@ document.getElementById("bookmark-submit").addEventListener("click", () => {
     return;
   }
 
-  if (getCurrentSelections().length === 0) return;
+  const selection = heldSelection(bookmarkTarget);
+  if (!selection) return;
 
-  createBookmark(name, getCurrentSelections()[0]);
+  createBookmark(name, selection);
+  bookmarkTarget = null;
 
   input.value = "";
   container.style.display = "none";
@@ -143,6 +169,8 @@ document.getElementById("btn-add-note").addEventListener("click", () => {
     return;
   }
 
+  noteTarget = holdSelection();
+
   // Only one of the bookmark and note inputs is open at a time.
   document.getElementById("bookmark-input-container").style.display = "none";
 
@@ -164,11 +192,10 @@ document.getElementById("note-submit").addEventListener("click", () => {
     if (note) note.noteText = noteText;
     delete container.dataset.editingId;
   } else {
-    // A note attaches only to the first selected paragraph.
-    const firstSelection = getCurrentSelections()[0];
-    if (firstSelection) {
-      addAnnotation("note", firstSelection, { noteText });
-    }
+    const selection = heldSelection(noteTarget);
+    if (!selection) return;
+    addAnnotation("note", selection, { noteText });
+    noteTarget = null;
   }
 
   container.style.display = "none";

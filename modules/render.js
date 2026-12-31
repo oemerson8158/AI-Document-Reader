@@ -167,50 +167,84 @@ function getTextOffsetTop(p, charOffset, icon) {
   return Math.max(0, rect.top - p.getBoundingClientRect().top - centering);
 }
 
+const ICON_STEP_PX = 22;    // horizontal spacing between icons on the same line
+const BASE_GUTTER_PX = 24;  // gutter width for a single column of icons
+const SAME_LINE_PX = 16;    // icons closer together than this would overlap
+
+///////////////////////////////////////////////////////////////////////////
+//  Function: assignColumns
+//  Inputs: tops (each icon's distance from the top of its paragraph)
+//  Outputs: { columns, count } — a column for each icon (0 is the right
+//    edge) and how many columns are needed
+//  Summary: Every icon goes in column 0 unless one already there is on the
+//    same line, so only icons that would overlap sit side by side. The
+//    provocation icon keeps column 0; otherwise text order, top down, with
+//    the earlier icon on the right.
+///////////////////////////////////////////////////////////////////////////
+function assignColumns(icons, tops) {
+  const rank = i => (icons[i].classList.contains("provocation-icon") ? -1 : Number(icons[i].dataset.startOffset) || 0);
+  const order = icons.map((_, i) => i).sort((a, b) => rank(a) - rank(b));
+
+  const columns = new Array(icons.length);
+  const used = []; // used[column] = tops already taken in it
+  order.forEach(i => {
+    let column = 0;
+    while (used[column] && used[column].some(top => Math.abs(top - tops[i]) < SAME_LINE_PX)) column++;
+    (used[column] = used[column] || []).push(tops[i]);
+    columns[i] = column;
+  });
+  return { columns, count: used.length };
+}
+
 ///////////////////////////////////////////////////////////////////////////
 //  Function: layoutParagraphIcons
 //  Inputs: None
 //  Outputs: Positions every icon in the document pane and sizes each
 //    paragraph's right-hand gutter to fit its icons
-//  Summary: Icons line up right to left along the paragraph's right edge.
-//    Note and bookmark icons sit beside the first line of the text they were
-//    created from; provocation icons stay at the top, since they belong to
-//    the whole paragraph. Done in three passes (size gutters, measure,
-//    position) so the browser lays out once, not once per paragraph.
+//  Summary: Icons form one column along the paragraph's right edge. Note and
+//    bookmark icons sit beside the first line of the text they were created
+//    from; provocation icons stay at the top, since they belong to the whole
+//    paragraph. Icons that share a line sit side by side. A wider gutter
+//    re-wraps the text and can change which icons share a line, so paragraphs
+//    that needed one are measured again. Gutters only grow, so this ends.
 ///////////////////////////////////////////////////////////////////////////
 function layoutParagraphIcons() {
   const pane = document.getElementById("document-pane");
   if (!pane) return;
-  const paragraphs = Array.from(pane.querySelectorAll("p"));
 
-  const ICON_STEP_PX = 22;   // horizontal spacing between icons
-  const BASE_GUTTER_PX = 24; // gutter width for 0-1 icons
-
-  // Pass 1: gutters first, since their width changes how paragraphs wrap.
-  const layouts = paragraphs.map(p => {
-    const icons = Array.from(
-      p.querySelectorAll(".note-icon, .provocation-icon, .bookmark-icon")
-    );
-    const neededWidth = icons.length * ICON_STEP_PX + 4;
-    p.style.paddingRight = `${Math.max(BASE_GUTTER_PX, neededWidth)}px`;
-    return { p, icons };
+  const layouts = Array.from(pane.querySelectorAll("p")).map(p => {
+    p.style.paddingRight = `${BASE_GUTTER_PX}px`;
+    const icons = Array.from(p.querySelectorAll(".note-icon, .provocation-icon, .bookmark-icon"));
+    icons.forEach(icon => { icon.style.position = "absolute"; });
+    return { p, icons, gutter: BASE_GUTTER_PX };
   });
 
-  // Pass 2: measure.
-  layouts.forEach(layout => {
-    layout.tops = layout.icons.map(icon => {
-      if (icon.classList.contains("provocation-icon")) return 0;
-      if (icon.dataset.startOffset === undefined) return 0;
-      return getTextOffsetTop(layout.p, Number(icon.dataset.startOffset), icon);
+  let pending = layouts.filter(layout => layout.icons.length > 0);
+  while (pending.length > 0) {
+    // Measure everything first, then change gutters, so the browser lays out
+    // once per pass, not once per paragraph.
+    pending.forEach(layout => {
+      layout.tops = layout.icons.map(icon => {
+        if (icon.classList.contains("provocation-icon")) return 0;
+        if (icon.dataset.startOffset === undefined) return 0;
+        return getTextOffsetTop(layout.p, Number(icon.dataset.startOffset), icon);
+      });
+      Object.assign(layout, assignColumns(layout.icons, layout.tops));
     });
-  });
 
-  // Pass 3: position.
-  layouts.forEach(({ icons, tops }) => {
-    icons.forEach((icon, index) => {
-      icon.style.position = "absolute";
-      icon.style.top = `${tops[index]}px`;
-      icon.style.right = `${index * ICON_STEP_PX}px`;
+    pending = pending.filter(layout => {
+      const needed = Math.max(BASE_GUTTER_PX, layout.count * ICON_STEP_PX + 4);
+      if (needed <= layout.gutter) return false;
+      layout.gutter = needed;
+      layout.p.style.paddingRight = `${needed}px`;
+      return true;
+    });
+  }
+
+  layouts.forEach(({ icons, tops, columns }) => {
+    icons.forEach((icon, i) => {
+      icon.style.top = `${tops[i]}px`;
+      icon.style.right = `${columns[i] * ICON_STEP_PX}px`;
     });
   });
 
